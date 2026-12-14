@@ -41,6 +41,7 @@ var (
 	tui              bool
 	style            string
 	width            uint
+	autoWidth        bool
 	showAllFiles     bool
 	showLineNumbers  bool
 	preserveNewLines bool
@@ -204,6 +205,7 @@ func validateOptions(cmd *cobra.Command) error {
 	}
 
 	// Detect terminal width
+	autoWidth = !cmd.Flags().Changed("width") && width == 0
 	if !cmd.Flags().Changed("width") { //nolint:nestif
 		if isTerminal && width == 0 {
 			w, _, err := term.GetSize(int(os.Stdout.Fd()))
@@ -355,7 +357,11 @@ func executeCLI(cmd *cobra.Command, src *source, w io.Writer) error {
 		return fmt.Errorf("unable to render markdown: %w", err)
 	}
 
-	out = utils.ApplyTextSizing(out)
+	columns := int(width) //nolint:gosec
+	if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 {
+		columns = w
+	}
+	out = utils.ApplyTextSizing(out, columns)
 
 	// display
 	switch {
@@ -409,6 +415,7 @@ func runTUI(path string, content string) error {
 	cfg.ShowAllFiles = showAllFiles
 	cfg.ShowLineNumbers = showLineNumbers
 	cfg.GlamourMaxWidth = width
+	cfg.GlamourAutoWidth = autoWidth
 	cfg.EnableMouse = mouse
 	cfg.PreserveNewLines = preserveNewLines
 	cfg.Images = viper.GetBool("images")
