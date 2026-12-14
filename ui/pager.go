@@ -99,9 +99,10 @@ type (
 		graphics            []string
 		body                string
 		remoteImagesPending bool
-		// width is the viewport width the content was rendered for, so a
-		// render that a resize has made stale can be dropped.
-		width int
+		// width and renderID identify the viewport width and render generation
+		// the content was rendered for, so stale renders can be dropped.
+		width    int
+		renderID uint64
 	}
 	// remoteImagesLoadedMsg is sent when the second rendering pass, which
 	// loads the document's remote images, finishes. token identifies the
@@ -133,6 +134,9 @@ type pagerModel struct {
 	// Current document being rendered, sans-glamour rendering. We cache
 	// it here so we can re-render it on resize.
 	currentDocument markdown
+
+	// Invalidates renders still running when the document or dimensions change.
+	renderID uint64
 
 	// pendingContent is content that is waiting on its graphics protocol
 	// sequences to be written to the terminal before it can be displayed.
@@ -260,6 +264,7 @@ func (m *pagerModel) showStatusMessage(msg pagerStatusMessage) tea.Cmd {
 }
 
 func (m *pagerModel) unload() {
+	m.renderID++
 	log.Debug("unload")
 	if m.showHelp {
 		m.toggleHelp()
@@ -329,8 +334,8 @@ func (m pagerModel) update(msg tea.Msg) (pagerModel, tea.Cmd) {
 	case contentRenderedMsg:
 		log.Info("content rendered", "state", m.state)
 
-		if msg.width != m.viewport.Width() {
-			// Rendered before a resize; the render for the new size follows.
+		if msg.renderID != m.renderID || msg.width != m.viewport.Width() {
+			// Rendered before a resize or unload; drop the stale result.
 			return m, nil
 		}
 
@@ -405,7 +410,7 @@ func (m pagerModel) update(msg tea.Msg) (pagerModel, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		// Remote images being fetched for the old size are stale now.
 		m.remoteImagesPass++
-		return m, renderWithGlamour(m, m.currentDocument.Body)
+		return m, m.render(m.currentDocument.Body)
 
 	case statusMessageTimeoutMsg:
 		m.state = pagerStateBrowse
@@ -572,7 +577,17 @@ func (m pagerModel) helpView() (s string) {
 // and the document would otherwise stay off the screen until it's done. The
 // pager then starts a second pass that loads and renders the images, see the
 // contentRenderedMsg handling in update.
+func (m *pagerModel) render(md string) tea.Cmd {
+	m.renderID++
+	if m.viewport.Width() <= 0 {
+		return nil
+	}
+	return renderWithGlamour(*m, md)
+}
+
 func renderWithGlamour(m pagerModel, md string) tea.Cmd {
+	common := *m.common
+	m.common = &common
 	pending := remoteImagesEnabled(m) && !m.remoteImagesLoaded && hasRemoteImages(md)
 
 	// Images that don't need fetching are loaded in the first pass.
@@ -595,6 +610,7 @@ func renderContent(m pagerModel, md string, remote, pending bool) tea.Cmd {
 			body:                md,
 			remoteImagesPending: pending,
 			width:               m.viewport.Width(),
+			renderID:            m.renderID,
 		}
 	}
 }
@@ -637,7 +653,11 @@ func glamourRender(m pagerModel, markdown string, loadRemoteImages bool) (string
 	}
 
 	isCode := !utils.IsMarkdownFile(m.currentDocument.Note)
-	width := max(0, min(int(m.common.cfg.GlamourMaxWidth), m.viewport.Width())) //nolint:gosec
+	availableWidth := m.viewport.Width()
+	if m.common.cfg.ShowLineNumbers {
+		availableWidth = max(0, availableWidth-lineNumberWidth)
+	}
+	width := max(0, min(int(m.common.cfg.GlamourMaxWidth), availableWidth)) //nolint:gosec
 	if isCode {
 		width = 0
 	}
@@ -656,14 +676,7 @@ func glamourRender(m pagerModel, markdown string, loadRemoteImages bool) (string
 			// Without a wrap width, images would be sized to their
 			// natural dimensions, which can be far larger than the
 			// viewport.
-			width = m.viewport.Width()
-			options[1] = glamour.WithWordWrap(width)
-		}
-		if m.common.cfg.ShowLineNumbers {
-			// Leave room for the line number gutter so the rendered
-			// content, including image placeholder grids, doesn't get
-			// truncated.
-			width = max(0, width-lineNumberWidth)
+			width = availableWidth
 			options[1] = glamour.WithWordWrap(width)
 		}
 		options = append(options,

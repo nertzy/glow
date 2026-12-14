@@ -215,7 +215,8 @@ func (m model) Init() tea.Cmd {
 	case stateShowStash:
 		cmds = append(cmds, findLocalFiles(*m.common))
 	case stateShowDocument:
-		cmds = append(cmds, renderWithGlamour(m.pager, m.pager.currentDocument.Body))
+		// Wait for the initial WindowSizeMsg so the document renders at the
+		// real viewport width instead of width 0.
 	}
 
 	return tea.Batch(cmds...)
@@ -296,9 +297,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case fetchedMarkdownMsg:
 		// We've loaded a markdown file's contents for rendering
-		m.pager.setDocument(*msg)
-		body := string(utils.RemoveFrontmatter([]byte(msg.Body)))
-		cmds = append(cmds, renderWithGlamour(m.pager, body))
+		md := *msg
+		md.Body = string(utils.RemoveFrontmatter([]byte(md.Body)))
+		m.pager.setDocument(md)
+		cmds = append(cmds, m.pager.render(md.Body))
 
 	case uv.KittyGraphicsEvent:
 		// The terminal answered our kitty graphics query from Init. Enable
@@ -309,11 +311,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			log.Debug("terminal supports the kitty graphics protocol")
 			if m.state == stateShowDocument {
 				body := string(utils.RemoveFrontmatter([]byte(m.pager.currentDocument.Body)))
-				cmds = append(cmds, renderWithGlamour(m.pager, body))
+				cmds = append(cmds, m.pager.render(body))
 			}
 		}
 
 	case contentRenderedMsg:
+		if msg.renderID != m.pager.renderID {
+			return m, nil
+		}
 		m.state = stateShowDocument
 
 	case localFileSearchFinished:
