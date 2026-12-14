@@ -31,11 +31,18 @@ func newRawPainter(w io.Writer, tty *os.File, state *term.State, mouse bool) *ra
 	return &rawPainter{w: w, tty: tty, state: state, mouse: mouse, done: make(chan struct{})}
 }
 
-func (p *rawPainter) windowSize() tea.WindowSizeMsg {
+func (p *rawPainter) tryWindowSize() (tea.WindowSizeMsg, bool) {
 	if p.tty != nil {
 		if w, h, err := term.GetSize(int(p.tty.Fd())); err == nil && w > 0 && h > 0 {
-			return tea.WindowSizeMsg{Width: w, Height: h}
+			return tea.WindowSizeMsg{Width: w, Height: h}, true
 		}
+	}
+	return tea.WindowSizeMsg{}, false
+}
+
+func (p *rawPainter) windowSize() tea.WindowSizeMsg {
+	if sz, ok := p.tryWindowSize(); ok {
+		return sz
 	}
 	return tea.WindowSizeMsg{Width: 80, Height: 24}
 }
@@ -83,7 +90,9 @@ func (p *rawPainter) watchResize(prog *tea.Program) {
 				winchStop(ch)
 				return
 			case <-ch:
-				prog.Send(p.windowSize())
+				if sz, ok := p.tryWindowSize(); ok {
+					prog.Send(sz)
+				}
 			}
 		}
 	}()

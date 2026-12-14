@@ -657,7 +657,12 @@ func glamourRender(m pagerModel, markdown string, loadRemoteImages bool) (string
 	if m.common.cfg.ShowLineNumbers {
 		availableWidth = max(0, availableWidth-lineNumberWidth)
 	}
-	width := max(0, min(int(m.common.cfg.GlamourMaxWidth), availableWidth)) //nolint:gosec
+	var width int
+	if m.common.cfg.GlamourAutoWidth {
+		width = max(0, availableWidth)
+	} else {
+		width = max(0, min(int(m.common.cfg.GlamourMaxWidth), availableWidth)) //nolint:gosec
+	}
 	if isCode {
 		width = 0
 	}
