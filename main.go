@@ -174,6 +174,10 @@ func validateStyle(style string) error {
 	return nil
 }
 
+var isStdoutTerminal = func() bool {
+	return term.IsTerminal(int(os.Stdout.Fd()))
+}
+
 func validateOptions(cmd *cobra.Command) error {
 	// grab config values from Viper
 	width = viper.GetUint("width")
@@ -187,6 +191,12 @@ func validateOptions(cmd *cobra.Command) error {
 	imageMaxRows = viper.GetInt("imageMaxRows")
 	loadRemoteImages = viper.GetBool("loadRemoteImages")
 
+	// An explicit pager flag overrides a configured TUI default, but not an
+	// explicit TUI flag.
+	if pager && cmd.Flags().Changed("pager") && !cmd.Flags().Changed("tui") {
+		tui = false
+	}
+
 	if pager && tui {
 		return errors.New("cannot use both pager and tui")
 	}
@@ -197,11 +207,17 @@ func validateOptions(cmd *cobra.Command) error {
 		return err
 	}
 
-	isTerminal := term.IsTerminal(int(os.Stdout.Fd()))
+	isTerminal := isStdoutTerminal()
 	// We want to use a special no-TTY style, when stdout is not a terminal
 	// and there was no specific style passed by arg
 	if !isTerminal && !cmd.Flags().Changed("style") {
 		style = "notty"
+	}
+
+	// Fall back to direct CLI output when stdout is not a terminal unless TUI
+	// mode was explicitly requested on the command line.
+	if !isTerminal && !cmd.Flags().Changed("tui") {
+		tui = false
 	}
 
 	// Detect terminal width
@@ -235,7 +251,7 @@ func stdinIsPipe() (bool, error) {
 	return false, nil
 }
 
-func execute(cmd *cobra.Command, args []string) error {
+func execute(_ *cobra.Command, args []string) error {
 	// if stdin is a pipe then use stdin for input. note that you can also
 	// explicitly use a - to read from stdin.
 	if yes, err := stdinIsPipe(); err != nil {
@@ -243,7 +259,7 @@ func execute(cmd *cobra.Command, args []string) error {
 	} else if yes {
 		src := &source{reader: os.Stdin}
 		defer src.reader.Close() //nolint:errcheck
-		return executeCLI(cmd, src, os.Stdout)
+		return executeCLI(src, os.Stdout)
 	}
 
 	switch len(args) {
@@ -267,7 +283,7 @@ func execute(cmd *cobra.Command, args []string) error {
 	// CLI
 	default:
 		for _, arg := range args {
-			if err := executeArg(cmd, arg, os.Stdout); err != nil {
+			if err := executeArg(arg, os.Stdout); err != nil {
 				return err
 			}
 		}
@@ -276,17 +292,17 @@ func execute(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func executeArg(cmd *cobra.Command, arg string, w io.Writer) error {
+func executeArg(arg string, w io.Writer) error {
 	// create an io.Reader from the markdown source in cli-args
 	src, err := sourceFromArg(arg)
 	if err != nil {
 		return err
 	}
 	defer src.reader.Close() //nolint:errcheck
-	return executeCLI(cmd, src, w)
+	return executeCLI(src, w)
 }
 
-func executeCLI(cmd *cobra.Command, src *source, w io.Writer) error {
+func executeCLI(src *source, w io.Writer) error {
 	b, err := io.ReadAll(src.reader)
 	if err != nil {
 		return fmt.Errorf("unable to read from reader: %w", err)
@@ -314,9 +330,7 @@ func executeCLI(cmd *cobra.Command, src *source, w io.Writer) error {
 	// Only the direct output mode can display graphics protocol sequences:
 	// external pagers redraw text themselves and the TUI detects graphics
 	// support on its own.
-	useImages := images && !isCode &&
-		!pager && !cmd.Flags().Changed("pager") &&
-		!tui && !cmd.Flags().Changed("tui")
+	useImages := images && !isCode && !pager && !tui
 
 	// initialize glamour
 	options := []glamour.TermRendererOption{
@@ -365,7 +379,7 @@ func executeCLI(cmd *cobra.Command, src *source, w io.Writer) error {
 
 	// display
 	switch {
-	case pager || cmd.Flags().Changed("pager"):
+	case pager:
 		pagerCmd := os.Getenv("PAGER")
 		if pagerCmd == "" {
 			pagerCmd = "less -r"
@@ -382,7 +396,7 @@ func executeCLI(cmd *cobra.Command, src *source, w io.Writer) error {
 			return fmt.Errorf("unable to run command: %w", err)
 		}
 		return nil
-	case tui || cmd.Flags().Changed("tui"):
+	case tui:
 		path := ""
 		if !isURL(src.URL) {
 			path = src.URL
